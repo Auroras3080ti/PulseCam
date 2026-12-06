@@ -17,9 +17,9 @@ final class PulseDetector {
     private static final double WARMUP_S = 1.5;      // let the filters settle
     private static final double WINDOW_S = 8.0;      // autocorrelation window
     private static final double MIN_DATA_S = 5.0;    // data needed before first estimate
-    private static final double MIN_PERIOD = 60.0 / 180;
+    private static final double MIN_PERIOD = 60.0 / 200;   // search a bit beyond 180 so 180 is not an edge
     private static final double MAX_PERIOD = 60.0 / 38;
-    private static final double MIN_QUALITY = 0.35;  // minimum normalised autocorrelation
+    private static final double MIN_QUALITY = 0.5;   // minimum normalised autocorrelation
     private static final int ESTIMATES_KEPT = 5;
 
     private final double[] wave = new double[MAX];
@@ -139,6 +139,10 @@ final class PulseDetector {
             if (r[lag] > best) { best = r[lag]; bestLag = lag; }
         }
         if (best < MIN_QUALITY) return;
+        // The strongest lag must be a real peak, not just the edge of the search range
+        // (an edge maximum means there is no clear rhythm, e.g. noise reading as ~180 BPM)
+        if (bestLag <= minLag || bestLag >= maxLag
+                || r[bestLag] < r[bestLag - 1] || r[bestLag] < r[bestLag + 1]) return;
         // Prefer a shorter lag that is nearly as strong, but only if the strongest lag is a
         // whole multiple of it (i.e. it really is the fundamental, not a noise/notch artefact)
         int pick = bestLag;
@@ -159,8 +163,10 @@ final class PulseDetector {
         double offset = denom != 0 ? 0.5 * (a - c) / denom : 0;
         double period = (pick + Math.max(-0.5, Math.min(0.5, offset))) / fs;
 
+        double value = 60.0 / period;
+        if (value < 38 || value > 180) return;
         System.arraycopy(estimates, 0, estimates, 1, ESTIMATES_KEPT - 1);
-        estimates[0] = 60.0 / period;
+        estimates[0] = value;
         if (estimateCount < ESTIMATES_KEPT) estimateCount++;
         if (estimateCount >= 3) {
             double[] e = Arrays.copyOf(estimates, estimateCount);
@@ -170,6 +176,18 @@ final class PulseDetector {
     }
 
     synchronized int getBpm() { return bpm; }
+
+    /** Size of the pulse wave over the last 2 s, a rough signal-strength measure. */
+    synchronized double getAmplitude() {
+        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
+        for (int i = 0; i < count; i++) {
+            int idx = (head - 1 - i + MAX) % MAX;
+            if (lastT - times[idx] > 2.0) break;
+            lo = Math.min(lo, wave[idx]);
+            hi = Math.max(hi, wave[idx]);
+        }
+        return hi > lo ? hi - lo : 0;
+    }
 
     synchronized long getBeatSerial() { return beatSerial; }
 
